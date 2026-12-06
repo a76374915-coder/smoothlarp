@@ -581,7 +581,34 @@ pub(crate) fn decode_controls(bytes: &[u8]) -> String {
     }
 }
 
+/// Keys pressed since the pad was last read (`GetAsyncKeyState`'s low bit, taken in [`refresh_taps`]): a tap
+/// shorter than the title's poll still counts as held for one read.
+static TAPPED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+/// Mouse buttons pressed since the pad was last read.
+static MOUSE_PRESSED: AtomicU32 = AtomicU32::new(0);
+
+/// Takes the keys pressed since the last read, only while a window of this process is in front (the low bit
+/// counts presses in any window). Asking clears the bit, so it is asked once per read.
+fn refresh_taps() {
+    // SAFETY: plain queries of the foreground window, its process and the keys' state.
+    unsafe {
+        let mut process = 0u32;
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+            &mut process,
+        );
+        let focused = process == std::process::id();
+        for (vk, slot) in TAPPED.iter().enumerate().skip(1) {
+            let tapped = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) & 1 != 0;
+            slot.store(focused && tapped, Ordering::Relaxed);
+        }
+    }
+}
+
 fn key_held(keys: &[KeyState], vk: u8) -> bool {
+    if TAPPED[vk as usize].load(Ordering::Relaxed) {
+        return true;
+    }
     // `gameinput::host::keys()` intentionally omits generic VK_SHIFT/CONTROL/MENU
     // (0x10..=0x12) and reports left/right virtual keys (0xA0..=0xA5) instead.
     match vk {
@@ -1770,6 +1797,7 @@ pub fn handle_window_message(
                 return true;
             }
             MOUSE_BUTTONS.fetch_or(MB_LEFT, Ordering::Relaxed);
+            MOUSE_PRESSED.fetch_or(MB_LEFT, Ordering::Relaxed);
             false
         }
         wm::WM_LBUTTONUP => {
@@ -1778,6 +1806,7 @@ pub fn handle_window_message(
         }
         wm::WM_RBUTTONDOWN => {
             MOUSE_BUTTONS.fetch_or(MB_RIGHT, Ordering::Relaxed);
+            MOUSE_PRESSED.fetch_or(MB_RIGHT, Ordering::Relaxed);
             false
         }
         wm::WM_RBUTTONUP => {
@@ -1790,6 +1819,7 @@ pub fn handle_window_message(
                 return true;
             }
             MOUSE_BUTTONS.fetch_or(MB_MIDDLE, Ordering::Relaxed);
+            MOUSE_PRESSED.fetch_or(MB_MIDDLE, Ordering::Relaxed);
             false
         }
         wm::WM_MBUTTONUP => {
@@ -2115,6 +2145,7 @@ fn apply_driving_overrides(
 /// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
+    refresh_taps();
     let on = |vk: u8| -> f32 {
         if key_held(keys, vk) {
             1.0
@@ -2130,8 +2161,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
 
     let mb = if captured {
-        MOUSE_BUTTONS.load(Ordering::Relaxed)
+        MOUSE_BUTTONS.load(Ordering::Relaxed) | MOUSE_PRESSED.swap(0, Ordering::Relaxed)
     } else {
+        MOUSE_PRESSED.store(0, Ordering::Relaxed);
         0
     };
 
