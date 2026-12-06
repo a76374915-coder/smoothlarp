@@ -69,14 +69,31 @@ pub fn paper_white() -> f32 {
     })
 }
 
+/// The display to present HDR to: the first output Windows has in HDR mode, on any adapter, else the first output.
+/// Only the first output was asked before, so HDR stayed off whenever the HDR display was not the first one
+/// (a second monitor, or a primary monitor listed after another).
 fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
+    let mut first = None;
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter = factory.EnumAdapters1(0).ok()?;
-        let output = adapter.EnumOutputs(0).ok()?;
-        let output6: IDXGIOutput6 = output.cast().ok()?;
-        output6.GetDesc1().ok()
+        let mut a = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(a) {
+            let mut o = 0;
+            while let Ok(output) = adapter.EnumOutputs(o) {
+                if let Some(d) = output.cast::<IDXGIOutput6>().ok().and_then(|output6| output6.GetDesc1().ok()) {
+                    if d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
+                        let name = String::from_utf16_lossy(&d.DeviceName);
+                        tracing::info!(adapter = a, output = o, display = name.trim_end_matches('\0'), "HDR: display in HDR mode");
+                        return Some(d);
+                    }
+                    first.get_or_insert(d);
+                }
+                o += 1;
+            }
+            a += 1;
+        }
     }
+    first
 }
 
 /// Host display HDR luminance `[min, max, max_full_frame]` in nits when
