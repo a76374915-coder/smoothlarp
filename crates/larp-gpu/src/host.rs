@@ -13586,6 +13586,24 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = larp_tracy::zone!("present: copy and Present");
+        // Told the display is in HDR mode, the title gives its interface first (8-bit, SDR) and its scene second
+        // (10-bit, HDR10 PQ). The scene is then the picture, at the swap chain's 10-bit format, and the interface
+        // and any other plane go over it (`crate::planes` turns SDR planes into PQ).
+        let ten = |t: &crate::resource::HostTexture| {
+            // SAFETY: a live resource.
+            swap_format(unsafe { t.texture.GetDesc() }.Format) == Some(DXGI_FORMAT_R10G10B10A2_UNORM)
+        };
+        let scene = (crate::hdr::display_info().is_some() && !ten(shown))
+            .then(|| over.iter().position(|plane| ten(plane)))
+            .flatten();
+        let planes: Vec<&crate::resource::HostTexture> = match scene {
+            Some(i) => std::iter::once(&*over[i])
+                .chain(std::iter::once(shown))
+                .chain(over.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, plane)| &**plane))
+                .collect(),
+            None => std::iter::once(shown).chain(over.iter().map(|plane| &**plane)).collect(),
+        };
+        let shown = planes[0];
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -13595,8 +13613,9 @@ impl Host {
         };
         // The planes laid over the first, each with the format it is read
         // in: its own as the window has it.
-        let over: Vec<(&crate::resource::HostTexture, DXGI_FORMAT, u32, u32)> = over
+        let over: Vec<(&crate::resource::HostTexture, DXGI_FORMAT, u32, u32)> = planes[1..]
             .iter()
+            .copied()
             .filter_map(|plane| {
                 // SAFETY: a live resource.
                 let of = unsafe { plane.texture.GetDesc() };
@@ -13607,7 +13626,7 @@ impl Host {
                     }
                     return None;
                 };
-                Some((&**plane, viewed, of.Width as u32, of.Height))
+                Some((plane, viewed, of.Width as u32, of.Height))
             })
             .collect();
         let own = (desc.Width as u32, desc.Height);

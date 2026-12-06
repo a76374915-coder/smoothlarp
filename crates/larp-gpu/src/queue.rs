@@ -1100,6 +1100,27 @@ extern "system" fn present(
             // SAFETY: each plane lists `count` resources.
             .filter_map(|(_, plane)| crate::resource::host_copy(unsafe { *plane.resources }))
             .collect();
+        // Each plane's format, size and colour space, said again when they change (for HDR: which plane the title
+        // gives in which format and colour space).
+        {
+            static LAST: std::sync::Mutex<Vec<(i32, u64, u32, u32)>> = std::sync::Mutex::new(Vec::new());
+            let now: Vec<(i32, u64, u32, u32)> = (0..planes as usize)
+                // SAFETY: the title passes `planes` plane descriptions; each lists `count` resources.
+                .filter_map(|i| unsafe {
+                    let plane = &*plane_parameters.add(i);
+                    let copy = (plane.count > 0 && !plane.resources.is_null())
+                        .then(|| crate::resource::host_copy(*plane.resources))
+                        .flatten()?;
+                    let d = copy.texture.GetDesc();
+                    Some((d.Format.0, d.Width, d.Height, plane._colour_space))
+                })
+                .collect();
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != now {
+                tracing::info!(frame, planes = ?now, "present: planes (format, width, height, colour space)");
+                *last = now;
+            }
+        }
         let reflex = crate::reflex::present_begin();
         let shown = host.present(&texture, &over, frame);
         crate::reflex::present_end(reflex);
