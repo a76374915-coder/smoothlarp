@@ -433,7 +433,7 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
 /// press shows the next size or hides the panel.
 /// The title is not given the key.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
+    const F9: u8 = 0x70; // F1 (the user's choice)
     // (The panel also reads the key itself now and then, for when the title does not poll.)
     larp_gpu::overlay::perf::key(keys.iter().any(|k| k.virtual_key == F9));
     keys.retain(|k| k.virtual_key != F9);

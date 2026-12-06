@@ -13621,6 +13621,8 @@ struct Meter {
     /// The logged line's figures since it was last logged.
     headline: Headline,
     drawn: u64,
+    /// Swap chain presents counted when the second began (the title's and frame generation's).
+    presents: u64,
     logged: std::time::Instant,
     /// When the frame before was presented, and the times between
     /// presents since the last logged line, in microseconds
@@ -13641,6 +13643,7 @@ impl Meter {
             line_frames: 0,
             headline: Headline::default(),
             drawn: crate::draw::drawn(),
+            presents: crate::overlay::perf::presents(),
             logged: now,
             presented: None,
             intervals: Vec::new(),
@@ -13711,6 +13714,9 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
+        let presents = crate::overlay::perf::presents();
+        let shown_fps = (presents - self.presents) as f64 / elapsed.as_secs_f64();
+        self.presents = presents;
         (self.since, self.frames, self.drawn) = (now, 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let [cpu, gpu] = [0, 1].map(|i| {
@@ -14004,6 +14010,9 @@ impl Meter {
             }
             crate::reflex::line();
             crate::cardzones::report();
+            // Frame generation's counters (info level) in a build without diagnostics too.
+            #[cfg(not(feature = "diagnostics"))]
+            crate::dlssfg::report(line_frames);
             crate::shadow::memory_line();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
@@ -14033,7 +14042,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | LarpCity {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
+        let text = format!(" | LarpCity {} | fps {fps:.0} | FG {shown_fps:.0} | {ms:.1} ms/frame", build_name());
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -14772,7 +14781,13 @@ impl Host {
             })
             .collect();
         let own = (desc.Width as u32, desc.Height);
-        let (width, height) = crate::output_mode::for_planes(own, over.iter().map(|p| (p.2, p.3)));
+        // The swap chain takes the window's client size when it has one, so its buffers match what the screen
+        // shows and the compositor has nothing to scale (scaled frames were dropped, frame generation's most).
+        // Planes of another size are drawn stretched. `LARP_SWAP_WINDOW=0` keeps the output mode's size.
+        let (width, height) = match shown_client_size() {
+            Some([w, h]) if swap_window() => (w, h),
+            _ => crate::output_mode::for_planes(own, over.iter().map(|p| (p.2, p.3))),
+        };
         if larp_core::NATIVE_OUTPUT.get() == Some(&own) {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| println!("resolution     title presented a {}x{} primary plane", own.0, own.1));
@@ -15179,6 +15194,12 @@ fn title_window() -> Option<HWND> {
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
+/// Whether the swap chain is sized to the window's client area (`LARP_SWAP_WINDOW`, on unless `0`).
+fn swap_window() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_SWAP_WINDOW").map_or(true, |v| v.trim() != "0"))
+}
+
 pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
     let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
     if hwnd.0.is_null() {

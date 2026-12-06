@@ -92,7 +92,7 @@ fn poll_key() {
     };
     if ours {
         // SAFETY: as above.
-        key(unsafe { GetAsyncKeyState(0x78) } as u16 & 0x8000 != 0);
+        key(unsafe { GetAsyncKeyState(0x70) } as u16 & 0x8000 != 0);
     }
 }
 
@@ -160,6 +160,11 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 /// A swap chain present was made.
 pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Swap chain presents so far (the window title's presented rate).
+pub(crate) fn presents() -> u64 {
+    PRESENTS.load(Ordering::Relaxed)
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
