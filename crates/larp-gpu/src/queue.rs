@@ -1104,15 +1104,15 @@ extern "system" fn present(
         // gives in which format and colour space).
         {
             static LAST: std::sync::Mutex<Vec<(i32, u64, u32, u32)>> = std::sync::Mutex::new(Vec::new());
-            let now: Vec<(i32, u64, u32, u32)> = (0..planes as usize)
-                // SAFETY: the title passes `planes` plane descriptions; each lists `count` resources.
-                .filter_map(|i| unsafe {
-                    let plane = &*plane_parameters.add(i);
+            let now: Vec<(i32, u64, u32, u32)> = all
+                .iter()
+                // SAFETY: each plane lists `count` resources.
+                .filter_map(|plane| unsafe {
                     let copy = (plane.count > 0 && !plane.resources.is_null())
                         .then(|| crate::resource::host_copy(*plane.resources))
                         .flatten()?;
                     let d = copy.texture.GetDesc();
-                    Some((d.Format.0, d.Width, d.Height, plane._colour_space))
+                    Some((d.Format.0, d.Width, d.Height, plane.colour_space))
                 })
                 .collect();
             let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
