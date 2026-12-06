@@ -568,7 +568,7 @@ mod copy {
     /// are 18 pixels, a little above the system's own text. In eighths, so
     /// that the panel's edges fall the same from one drawing to the next.
     fn corner_scale(back_height: u32) -> f32 {
-        const AT_96_DPI: f32 = 0.75;
+        const AT_96_DPI: f32 = 0.6;
         let (dpi, client_height) = crate::host::shown_dpi().unwrap_or((96, back_height));
         let stretch = if client_height > 0 { back_height as f32 / client_height as f32 } else { 1.0 };
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)

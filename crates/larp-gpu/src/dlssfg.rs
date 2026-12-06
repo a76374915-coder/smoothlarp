@@ -833,6 +833,9 @@ struct Presenting {
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// The pictures still to show of the title's last frame, with their times.
     waiting: VecDeque<(Instant, Shown)>,
+    /// The value of our fence behind the last generation, while the pictures waiting are not yet made on the
+    /// card: the pacer holds them until then and times them from there, not from when the CPU sent the work.
+    batch_fence: u64,
     /// The title's last present, and the time between its presents.
     last: Option<Instant>,
     interval: Duration,
@@ -874,6 +877,7 @@ impl Presenting {
             refused: None,
             retiring: Vec::new(),
             waiting: VecDeque::new(),
+            batch_fence: 0,
             last: None,
             interval: Duration::from_micros(33_333),
             earlier: None,
@@ -887,7 +891,7 @@ impl Presenting {
     /// finished (a new one if none has), runs it on the graphics queue and
     /// signals our fence behind it. False if there was no list or it did
     /// not run.
-    fn run(&mut self, host: &Host, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
+    fn run(&mut self, host: &Host, reads_title: bool, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
         // SAFETY: our fence.
         let finished = unsafe { self.fence.GetCompletedValue() };
         self.retiring.retain(|(value, _)| *value > finished);
@@ -925,7 +929,7 @@ impl Presenting {
                 own.list.Reset(&own.allocator, None)?;
                 record(&own.list);
                 own.list.Close()?;
-                host.run_own(&own.list, &self.fence, self.sent + 1)
+                host.run_own(&own.list, &self.fence, self.sent + 1, reads_title)
             })()
         };
         match ran {
@@ -967,7 +971,8 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
-        let ran = self.run(host, |list| {
+        // Only frame generation's own pictures and the panel: not held behind the title's work.
+        let ran = self.run(host, false, |list| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 if *state != next {
@@ -1019,6 +1024,7 @@ impl Presenting {
     /// The title's next frame is here: of what still waits, the generated
     /// pictures are let go and the title's own picture is shown now.
     fn catch_up(&mut self, host: &Host) {
+        self.batch_fence = 0;
         let waiting = std::mem::take(&mut self.waiting);
         for (_, shown) in waiting {
             match shown {
@@ -1460,7 +1466,7 @@ pub(crate) fn present(
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
-    let ran = p.run(host, |list| {
+    let ran = p.run(host, true, |list| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
             feature = made.clone().flatten();
@@ -1594,9 +1600,10 @@ pub(crate) fn present(
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
-    // The first generated frame now; the others and the title's own at
-    // even steps of its frame time.
-    p.show(host, Shown::Generated(0));
+    // The first generated frame once the card has made it; the others and the title's own at even steps of
+    // its frame time from then (the pacer moves them by however late the card was).
+    p.batch_fence = p.sent;
+    p.waiting.push_back((now, Shown::Generated(0)));
     let step = p.interval / (each + 1);
     for k in 1..each {
         p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
@@ -1630,7 +1637,38 @@ fn pacer() {
             None => WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner()),
             Some(at) => {
                 let now = Instant::now();
-                if at > now {
+                // Pictures the card has not made yet: looked at again shortly; once made, every one waiting is
+                // moved by how late that was, so they keep their even steps.
+                let unmade = presenting.as_mut().and_then(|p| {
+                    if p.batch_fence == 0 {
+                        return None;
+                    }
+                    // SAFETY: our fence.
+                    if unsafe { p.fence.GetCompletedValue() } < p.batch_fence {
+                        return Some(true);
+                    }
+                    p.batch_fence = 0;
+                    // From now, at the steps planned, but all before the title's next frame is due (planned
+                    // from `at`, when it presented): squeezed together when the card was late, rather than
+                    // let go when that frame comes.
+                    let count = p.waiting.len() as u32;
+                    let planned = match (p.waiting.front(), p.waiting.get(1)) {
+                        (Some((a, _)), Some((b, _))) => b.saturating_duration_since(*a),
+                        _ => p.interval,
+                    };
+                    let next_due = at + p.interval.saturating_sub(Duration::from_millis(2));
+                    let room = next_due.saturating_duration_since(now);
+                    let step = if count > 1 { planned.min(room / (count - 1)) } else { planned };
+                    for (k, (due, _)) in p.waiting.iter_mut().enumerate() {
+                        *due = now + step * k as u32;
+                    }
+                    Some(false)
+                });
+                if unmade == Some(true) {
+                    WAITING.wait_timeout(presenting, Duration::from_micros(250)).unwrap_or_else(|e| e.into_inner()).0
+                } else if unmade == Some(false) {
+                    presenting
+                } else if at > now {
                     WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0
                 } else {
                     if let Some(p) = presenting.as_mut()
@@ -1648,7 +1686,6 @@ fn pacer() {
 
 /// The report's line (diagnostics builds): what was counted since the last;
 /// none for a stretch it was off all through.
-#[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
@@ -1659,7 +1696,7 @@ pub(crate) fn report(frames: f64) {
     let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
     let [dlss, fsr] = [Generator::Dlss, Generator::Fsr].map(|g| g.index());
     let (presented, title) = (take(&PRESENTED), take(&TITLE_FRAMES));
-    tracing::debug!(
+    tracing::info!(
         "  frame generation {}: per second {:.1} frames generated by DLSS and {:.1} by FSR, {:.1} presented by \
          it, {:.1} of the title's frames; per frame of the title {:.2} input copies, {:.2} presented as they are \
          for no submitted dispatch, {:.2} for no camera, {:.2} read back at once, {:.2} failed with DLSS and \

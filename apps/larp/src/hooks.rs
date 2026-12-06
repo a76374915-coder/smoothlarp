@@ -2294,3 +2294,27 @@ pub fn speech(blake3_hex: &str, base: usize) {
         }
     }
 }
+
+/// The title's map screen handler, as VIctory found it in this build (title+0x2322EA0, `push r15; push r14;
+/// push r13`): called every frame the map shows. Detoured to note that, so the mouse moves the map's cursor
+/// (`larp_hle` gameinput's mouse) while it shows.
+static MAP_HANDLER: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn map_handler(a: usize, b: usize, c: usize, d: usize) -> u64 {
+    larp_hle::modules::gameinput::mouse::map_drawn();
+    // SAFETY: the function as it was, with the arguments it was given.
+    let original: extern "system" fn(usize, usize, usize, usize) -> u64 =
+        unsafe { std::mem::transmute(MAP_HANDLER.load(Ordering::Acquire)) };
+    original(a, b, c, d)
+}
+
+/// Detours the map screen handler ([`map_handler`]). Call before the title runs.
+pub fn map_screen(base: usize) {
+    const RVA: usize = 0x232_2EA0;
+    const ENTRY: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
+    // SAFETY: the entry is compared before the jump is written; no title code runs yet.
+    match unsafe { larp_loader::detour(base + RVA, ENTRY, &[], map_handler as *const () as usize, &MAP_HANDLER) } {
+        Ok(()) => tracing::info!("hook: map screen handler at title+{RVA:#x} (mouse moves the map cursor)"),
+        Err(e) => tracing::warn!("hook: map screen handler at title+{RVA:#x} not placed: {e} (no mouse on the map)"),
+    }
+}

@@ -49,6 +49,8 @@ static RAW_DX: AtomicI32 = AtomicI32::new(0);
 static RAW_DY: AtomicI32 = AtomicI32::new(0);
 static WHEEL_ACCUM: AtomicI32 = AtomicI32::new(0);
 static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
+/// Mouse buttons pressed since the pad was last read: a click shorter than the title's poll still counts once.
+static MOUSE_PRESSED: AtomicU32 = AtomicU32::new(0);
 static CAPTURED: AtomicBool = AtomicBool::new(false);
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
@@ -325,6 +327,86 @@ fn load_config() -> &'static Bindings {
     })
 }
 
+/// Whether the player sits in a vehicle, read as VIctory reads it in this build of the title (its
+/// mousehook's seat state, disassembled): the player object at the title's global `image + 0xAB56E38`
+/// (kind 3 at `+0x30`, seat bits at `+0x9C`), its slot in the table at `image + 0xABBEED8`, and through one
+/// of two pools at `image + 0xABBEEE8` an object of kind 2, the vehicle. Every pointer is checked as
+/// VIctory checks it before it is read.
+fn in_vehicle_seat() -> bool {
+    let Some(base) = crate::runtime::main_image() else { return false };
+    // A plausible user address: at or above 64 KiB, below 2^47.
+    let plausible = |p: usize| p >= 0x1_0000 && ((p - 0x1_0000) >> 16) <= 0x7FFF_FFFE;
+    // SAFETY: globals of the mapped title image, and title objects reached from them, each read only after
+    // the pointer to it passed the checks VIctory makes.
+    unsafe {
+        let q = |a: usize| std::ptr::read_volatile(a as *const usize);
+        let d = |a: usize| std::ptr::read_volatile(a as *const u32);
+        let w = |a: usize| std::ptr::read_volatile(a as *const u16);
+        let b = |a: usize| std::ptr::read_volatile(a as *const u8);
+        let player = q(base + 0xAB5_6E38);
+        if !plausible(player) || player & 3 != 0 || b(player + 0x30) != 3 {
+            return false;
+        }
+        let seat = d(player + 0x9C);
+        let index = seat & 0x1_FFFF;
+        if seat & 0x3E_0000 != 0x6_0000 || index == 0x1_FFFF {
+            return false;
+        }
+        let stride = d(base + 0xABB_EECC);
+        let table = q(base + 0xABB_EED8);
+        let pools = q(base + 0xABB_EEE8);
+        if pools & 3 != 0 || !plausible(pools) || table & 1 != 0 || !plausible(table) {
+            return false;
+        }
+        let row = table + (stride.wrapping_mul(index) as usize) * 2;
+        // One of the two pools: (row field, pool, element size, flag test, the object's vehicle field).
+        let found = |slot_at: usize, pool_at: usize, size_at: usize, flag: &dyn Fn(usize) -> bool, link_at: usize| {
+            let slot = w(row + slot_at) as usize;
+            if slot == 0xFFFF {
+                return false;
+            }
+            let pool = q(pools + pool_at);
+            let size = q(pools + size_at);
+            if !plausible(pool) || pool & 3 != 0 || !(1..=0x4_0000).contains(&size) {
+                return false;
+            }
+            let object = pool.wrapping_add(size.wrapping_mul(slot));
+            if size.wrapping_mul(slot) & 3 != 0 || object >> 47 != 0 || !flag(object) {
+                return false;
+            }
+            let vehicle = q(object + link_at);
+            plausible(vehicle) && vehicle & 3 == 0 && b(vehicle + 0x30) == 2
+        };
+        if (0x48..=0x200).contains(&stride) && found(0x8E, 0x470, 0x478, &|o| d(o + 0x10) & 0x20 != 0, 0x898) {
+            return true;
+        }
+        (0x47..=0x200).contains(&stride) && found(0x8C, 0x460, 0x468, &|o| b(o + 0xDB2) & 1 != 0, 0xDA0)
+    }
+}
+
+/// While in a vehicle seat, the keys for forward and back drive: gas (right trigger) and brake or
+/// reverse (left trigger), as on PC; on foot they move. `LARP_VEHICLE_KEYS=0` turns this off.
+fn vehicle_keys() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_VEHICLE_KEYS").map_or(true, |v| v.trim() != "0"))
+}
+
+/// When the title last drew its map screen, in milliseconds since [`MAP_EPOCH`]; 0 for never.
+static MAP_DRAWN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MAP_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// The title drew its map screen (`apps/larp` detours its handler).
+pub fn map_drawn() {
+    let ms = MAP_EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    MAP_DRAWN_MS.store(ms.max(1), Ordering::Relaxed);
+}
+
+/// Whether the map shows: drawn within the last 150 ms.
+fn map_shown() -> bool {
+    let last = MAP_DRAWN_MS.load(Ordering::Relaxed);
+    last != 0 && MAP_EPOCH.get().is_some_and(|e| (e.elapsed().as_millis() as u64).saturating_sub(last) < 150)
+}
+
 pub fn mouse_captured() -> bool {
     CAPTURED.load(Ordering::Relaxed)
 }
@@ -428,6 +510,7 @@ pub fn handle_window_message(
                 return true;
             }
             MOUSE_BUTTONS.fetch_or(MB_LEFT, Ordering::Relaxed);
+            MOUSE_PRESSED.fetch_or(MB_LEFT, Ordering::Relaxed);
             false
         }
         wm::WM_LBUTTONUP => {
@@ -436,6 +519,7 @@ pub fn handle_window_message(
         }
         wm::WM_RBUTTONDOWN => {
             MOUSE_BUTTONS.fetch_or(MB_RIGHT, Ordering::Relaxed);
+            MOUSE_PRESSED.fetch_or(MB_RIGHT, Ordering::Relaxed);
             false
         }
         wm::WM_RBUTTONUP => {
@@ -444,6 +528,7 @@ pub fn handle_window_message(
         }
         wm::WM_MBUTTONDOWN => {
             MOUSE_BUTTONS.fetch_or(MB_MIDDLE, Ordering::Relaxed);
+            MOUSE_PRESSED.fetch_or(MB_MIDDLE, Ordering::Relaxed);
             false
         }
         wm::WM_MBUTTONUP => {
@@ -582,8 +667,25 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
 /// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
+    // A key pressed since the last read (`GetAsyncKeyState`'s low bit) counts as held for this read, so a tap
+    // shorter than the title's poll is not lost; asked once per key per read, since asking clears it.
+    let mut tapped = [false; 256];
+    for (vk, slot) in tapped.iter_mut().enumerate().skip(1) {
+        // SAFETY: a plain query of a virtual key's state.
+        *slot = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } & 1 != 0;
+    }
+    // Only while a window of this process is in front: the low bit counts presses in any window.
+    // SAFETY: plain queries of the foreground window and its process.
+    let focused = unsafe {
+        let mut process = 0u32;
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+            &mut process,
+        );
+        process == std::process::id()
+    };
     let on = |vk: u8| -> f32 {
-        if key_held(keys, vk) {
+        if key_held(keys, vk) || (focused && tapped[vk as usize]) {
             1.0
         } else {
             0.0
@@ -597,8 +699,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         .fold(0u32, |all, (_, bit)| all | bit);
 
     let mb = if CAPTURED.load(Ordering::Relaxed) {
-        MOUSE_BUTTONS.load(Ordering::Relaxed)
+        MOUSE_BUTTONS.load(Ordering::Relaxed) | MOUSE_PRESSED.swap(0, Ordering::Relaxed)
     } else {
+        MOUSE_PRESSED.store(0, Ordering::Relaxed);
         0
     };
     if mb & MB_MIDDLE != 0 {
@@ -612,14 +715,38 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     }
 
     let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
-    if wheel > 0 {
-        buttons |= LEFT;
-    } else if wheel < 0 {
-        buttons |= RIGHT;
+    let on_map = map_shown();
+    if !on_map {
+        if wheel > 0 {
+            buttons |= LEFT;
+        } else if wheel < 0 {
+            buttons |= RIGHT;
+        }
     }
 
-    let left_trigger = if mb & MB_RIGHT != 0 { 1.0 } else { on(cfg.left_trigger_vk) };
-    let right_trigger = if mb & MB_LEFT != 0 { 1.0 } else { on(cfg.right_trigger_vk) };
+    let mut left_trigger = if mb & MB_RIGHT != 0 { 1.0 } else { on(cfg.left_trigger_vk) };
+    let mut right_trigger = if mb & MB_LEFT != 0 { 1.0 } else { on(cfg.right_trigger_vk) };
+    if on_map {
+        // On the map: left click is A (a waypoint), the wheel zooms (right trigger in, left trigger out,
+        // each notch held 120 ms so the title sees it), and the mouse buttons are not the triggers.
+        static ZOOM_UNTIL: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+        let mut zoom = ZOOM_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+        if wheel != 0 {
+            *zoom = Some((Instant::now() + std::time::Duration::from_millis(120), wheel > 0));
+        }
+        left_trigger = 0.0;
+        right_trigger = 0.0;
+        if let Some((until, zoom_in)) = *zoom {
+            if Instant::now() < until {
+                if zoom_in { right_trigger = 1.0 } else { left_trigger = 1.0 }
+            } else {
+                *zoom = None;
+            }
+        }
+        if mb & MB_LEFT != 0 {
+            buttons |= A;
+        }
+    }
 
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
@@ -639,12 +766,41 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         ry = on(b'I') - on(b'K');
     }
 
+    let mut left_trigger = left_trigger;
+    let mut right_trigger = right_trigger;
+    let mut left_y = on(cfg.move_up) - on(cfg.move_down);
+    if vehicle_keys() {
+        static WAS_IN: AtomicBool = AtomicBool::new(false);
+        let seated = in_vehicle_seat();
+        if WAS_IN.swap(seated, Ordering::Relaxed) != seated {
+            tracing::info!(seated, "vehicle seat: forward/back keys now {}", if seated { "drive (gas/brake)" } else { "move" });
+        }
+        if seated {
+            right_trigger = right_trigger.max(on(cfg.move_up));
+            left_trigger = left_trigger.max(on(cfg.move_down));
+            left_y = 0.0;
+        }
+    }
+
+    let mut left_x = on(cfg.move_right) - on(cfg.move_left);
+    // On the map the mouse moves its cursor, which the left stick does.
+    if on_map {
+        static WAS: AtomicBool = AtomicBool::new(false);
+        if !WAS.swap(true, Ordering::Relaxed) {
+            tracing::info!("map: the mouse moves the map cursor");
+        }
+        left_x = (left_x + rx).clamp(-1.0, 1.0);
+        left_y = (left_y + ry).clamp(-1.0, 1.0);
+        rx = 0.0;
+        ry = 0.0;
+    }
+
     PadState {
         buttons,
         left_trigger,
         right_trigger,
-        left_x: on(cfg.move_right) - on(cfg.move_left),
-        left_y: on(cfg.move_up) - on(cfg.move_down),
+        left_x,
+        left_y,
         right_x: rx,
         right_y: ry,
     }
