@@ -12,9 +12,9 @@ New:
   DLSS frame generation then goes through NVIDIA Streamline 2.14.16 (shipped in `bin\streamline`), whose swap chain
   shows and paces every frame at the driver's pace. This is how DropItLikeItsHot's "Skodar" removed the "visually
   stuttery" 3x. larp's own pacer and my fixes to it stay the default.
-- **Ultrawide through VI-Ultrawide** (`ultrawide = on` in `options.ini`): larp loads `bin\ultrawide\VI-Ultrawide.dll`
-  (github.com/outcome/VI-Ultrawide, not included: download its `dxgi.dll` and rename it). Off by default, so 16:9 is
-  untouched.
+- **Ultrawide fix** (21:9, 32:9; `ultrawide = on` in `options.ini`): larp loads `bin\ultrawide\VI-Ultrawide.dll`,
+  VI-Ultrawide v0.1.8 by outcome (github.com/outcome/VI-Ultrawide), included in the release package. Off by
+  default, so 16:9 is untouched.
 - With Streamline, the window title's FG number counts the frames DLSS-G shows, and the log gets a Streamline frame
   generation line every 5 s.
 
