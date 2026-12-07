@@ -1,3 +1,14 @@
+# smoothlarp — larp Fixed by Zyanth
+
+## 💬 Join the Fluxer server: **[fluxer.gg/yyYUlozg](https://fluxer.gg/yyYUlozg)**
+Help, updates and feedback for smoothlarp.
+
+**⬇️ Download the latest build: [Releases](https://github.com/a76374915-coder/smoothlarp/releases/latest)** (unzip into a full LarpCity folder; see the release notes).
+
+---
+
+*The README below is upstream larp's.*
+
 # larp (Community Enhanced Fork)
 
 [![CI](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml)
