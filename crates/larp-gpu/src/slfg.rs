@@ -1003,7 +1003,7 @@ pub(crate) fn line(frames: f64) {
     if presents == 0 {
         return;
     }
-    tracing::debug!(
+    tracing::info!(
         "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
         presents as f64 / frames.max(1.0),
         TAGGED.swap(0, Relaxed),

@@ -275,6 +275,38 @@ fn warn_ampere_external_unlocker_dlss() {
     );
 }
 
+/// VI-Ultrawide (github.com/outcome/VI-Ultrawide, its `dxgi.dll` loaded by its full path): only with
+/// `LARP_ULTRAWIDE=1`, from `LARP_ULTRAWIDE_DLL` or `<exe-dir>\ultrawide\VI-Ultrawide.dll`. Its options
+/// (`uw-options.ini`: resolution, FOV, HUD scale) are made beside the DLL at its first start. Not in `mods\`,
+/// which loads at every resolution: on 16:9 it stays out.
+fn load_ultrawide() {
+    if !std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")) {
+        return;
+    }
+    let path = match std::env::var_os("LARP_ULTRAWIDE_DLL").filter(|v| !v.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => match std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+            Some(bin) => bin.join("ultrawide").join("VI-Ultrawide.dll"),
+            None => return,
+        },
+    };
+    if !path.is_file() {
+        tracing::warn!(path = %path.display(), "LARP_ULTRAWIDE=1 but VI-Ultrawide is not there: 16:9 as before");
+        eprintln!("VI-Ultrawide not found at {}: running without it.", path.display());
+        return;
+    }
+    match load_library(&path) {
+        Ok(()) => {
+            tracing::info!(path = %path.display(), "VI-Ultrawide loaded (options: uw-options.ini beside it)");
+            eprintln!("Mod VI-Ultrawide loaded ({}).", path.display());
+        }
+        Err(code) => {
+            tracing::warn!(path = %path.display(), error = code, "VI-Ultrawide failed to load");
+            eprintln!("VI-Ultrawide did not load (Windows error {code}): running without it.");
+        }
+    }
+}
+
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
 pub fn load_mods() {
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
@@ -345,6 +377,7 @@ pub fn load_mods() {
 pub fn load_all(host: crate::host_name::Guard) {
     load_mfg();
     load_winmm(host.shown_as());
+    load_ultrawide();
     load_mods();
     drop(host);
 }

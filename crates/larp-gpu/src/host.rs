@@ -13881,7 +13881,9 @@ impl Meter {
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
         let presents = crate::overlay::perf::presents();
-        let shown_fps = (presents - self.presents) as f64 / elapsed.as_secs_f64();
+        // Through Streamline our presents are the title's alone: DLSS-G shows `shown_per_frame` for each.
+        let shown_fps =
+            (presents - self.presents) as f64 * f64::from(crate::slfg::shown_per_frame()) / elapsed.as_secs_f64();
         self.presents = presents;
         (self.since, self.frames, self.drawn) = (now, 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
@@ -14178,7 +14180,10 @@ impl Meter {
             crate::cardzones::report();
             // Frame generation's counters (info level) in a build without diagnostics too.
             #[cfg(not(feature = "diagnostics"))]
-            crate::dlssfg::report(line_frames);
+            {
+                crate::dlssfg::report(line_frames);
+                crate::slfg::line(line_frames);
+            }
             crate::shadow::memory_line();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
@@ -15280,6 +15285,8 @@ impl Host {
             });
             let swap_chain = match proxied {
                 Some(Ok(swap_chain)) => {
+                    // Streamline's queue proxy presents: no stage or present queue of ours.
+                    ON_PRESENT_QUEUE.store(false, Ordering::Release);
                     crate::slfg::swap_chain_made(true, None);
                     swap_chain
                 }
