@@ -1255,7 +1255,7 @@ mod hdr_encode_tests {
                 pixels.push(palette[idx]);
             }
         }
-        let pic = Picture { width, height, pixels };
+        let pic = Picture { width, height, pixels, rgba: None };
         let pitch = (width as usize * 4).next_multiple_of(256);
         let mut buf = vec![0u8; pitch * height as usize];
         let white = 150.0f32;
