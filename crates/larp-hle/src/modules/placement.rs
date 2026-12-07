@@ -883,7 +883,7 @@ pub(crate) fn module() -> HleModule {
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
-mod tests {
+mod float_mode_tests {
     use super::*;
 
     fn mxcsr() -> u32 {
