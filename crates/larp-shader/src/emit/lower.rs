@@ -12660,9 +12660,27 @@ impl<'a> Lower<'a> {
                     let f = half(self, h)?.ok_or("a packed input half no element holds")?;
                     self.as_int(f)
                 } else if f16 {
-                    let f = half(self, h)?.ok_or("a packed input half no element holds")?;
+                    let mut f = half(self, h)?.ok_or("a packed input half no element holds")?;
+                    // As the VOP3 form says (GIMZZY's `LARP_INTERP_HIGH_HALF`, there behind a
+                    // switch): the output modifier, then clamp, then the one rounding to 16 bits,
+                    // into the half op_sel[3] names, the other half kept. Taken as low, plain
+                    // before; GTA VI 1.0.2.1's 45,182 of them (3,501 pixel programs, the shader
+                    // list of 7 Dec 2026) all have op_sel[3], clamp and omod 0, which this
+                    // lowers exactly as before.
+                    let (high, omod, clamp) = match &inst.fields {
+                        Fields::Valu(v) => (v.opsel >> 3 & 1 != 0, v.omod, v.clamp),
+                        _ => (false, 0, false),
+                    };
+                    if omod != 0 {
+                        let factor = [1.0f32, 2.0, 4.0, 0.5][usize::from(omod & 3)];
+                        let k = self.s.m.f32(factor.to_bits());
+                        f = self.s.m.bin(c, Bin::Mul, f, k);
+                    }
+                    if clamp {
+                        f = self.unary(7, f);
+                    }
                     let lo = to_f16(self, f);
-                    self.low_half(inst, reg, lo)
+                    self.half_into(inst, reg, lo, high)
                 } else if matches!(eval, Eval::Mode(1)) {
                     // The whole dword of a flat input: both halves.
                     let h = 2 * attribute.channel;
@@ -12785,15 +12803,30 @@ impl<'a> Lower<'a> {
     /// `x` (an f16 in the low bits) as the low half of VGPR `reg`: 16-bit
     /// results keep the register's high half (GFX10).
     fn low_half(&mut self, inst: &Inst, reg: u8, x: V) -> V {
+        self.half_into(inst, reg, x, false)
+    }
+
+    /// `x` (an f16 in the low bits) as the low half of VGPR `reg`, or its high
+    /// half with `high`; the other half kept (GFX10).
+    fn half_into(&mut self, inst: &Inst, reg: u8, x: V, high: bool) -> V {
         let c = self.cur;
         let old = match inst.read(Reg::V(reg)).map(|o| self.i32_of(o)) {
             Some(Ok(o)) => o,
             _ => self.s.m.i32(0),
         };
-        let (high, low) = (self.s.m.i32(0xFFFF_0000), self.s.m.i32(0xFFFF));
-        let old = self.s.m.bin(c, Bin::And, old, high);
-        let x = self.s.m.bin(c, Bin::And, x, low);
-        self.s.m.bin(c, Bin::Or, old, x)
+        if high {
+            let (k16, low) = (self.s.m.i32(16), self.s.m.i32(0xFFFF));
+            let x = self.s.m.bin(c, Bin::And, x, low);
+            let old = self.s.m.bin(c, Bin::And, old, low);
+            let x = self.s.m.bin(c, Bin::Shl, x, k16);
+            self.s.m.bin(c, Bin::Or, old, x)
+        } else {
+            // In the order `low_half` always made them: the same bitcode as before.
+            let (keep, low) = (self.s.m.i32(0xFFFF_0000), self.s.m.i32(0xFFFF));
+            let old = self.s.m.bin(c, Bin::And, old, keep);
+            let x = self.s.m.bin(c, Bin::And, x, low);
+            self.s.m.bin(c, Bin::Or, old, x)
+        }
     }
 
     fn image(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
