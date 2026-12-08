@@ -3,6 +3,37 @@
 My fixes on top of upstream larp (LarpCity, github.com/larpcity/larp; before v1.2.0 github.com/gamingwithhomie/larp).
 Each release is the upstream tag of the same number plus the changes below. Newest first.
 
+## v1.2.4.1-zyanth (2026-12-08)
+
+Base: LarpCity v1.2.4, as v1.2.4-zyanth (not LarpCity's v1.2.5 pre-release). Everything in v1.2.4-zyanth, plus:
+
+Fixes:
+- **DLSS: no NaN or infinity reaches NGX or NIS** (Zeref's larpcity 3c88d89 + 1fd05bb, ported): jitter, motion
+  vector scale, pre-exposure and frame time are made finite first. Against pink/white blobs and purple outlines.
+- **Lighting and lamp shadows:** whole-wave rules for the deferred lighting pass and the ray-traced local shadows
+  trace pass (larp-dilih bf03889, from a community patch), against flat 8x4 blocks on NVIDIA's 32-lane waves.
+- **HDR10:** the PQ format handled through frame generation and the overlays (Zeref, 1da1d57); F10/F3 panels at
+  paper white and HDR10 metadata at the display's peak (larp-dilih 451cf6b); the overlay's PQ/sRGB encoding cached,
+  against 60-110 ms spikes (Ethan Jones, 5dae9a1).
+
+New, on by default (from larp-dilih 1.2.3 / GIMZZY v3.0.0):
+- Thread set: render and recording threads at the job pools' priority (`LARP_RECORD_SIDE`), the game's thread
+  priority boost kept (`LARP_PRIORITY_BOOST=keep`), denormal floats flushed as on the console
+  (`LARP_DENORMALS=flush`). Off: `LARP_RECORD_SIDE=off`, `LARP_PRIORITY_BOOST=off`, `LARP_DENORMALS=keep`.
+- Memory: freed write-combined pages kept committed (`LARP_WC_KEEP`), idle PC-memory copies let go sooner
+  (`LARP_MEMORY_SAVER`). Off: `=0`.
+- Streamline frame generation also gets the picture without the interface (DLSS-G HUD-less colour);
+  `LARP_FG_HUDLESS=0` = off.
+
+New, off by default:
+- `LARP_MESH_EXACT=1`: mesh programs hand the card their own vertex and primitive counts. Slower on the test PC.
+- `v_interp_p2_f16` translated with its full VOP3 form (op_sel, clamp, omod). No change for GTA VI's shaders.
+
+Shader cache: rebuilt once on the first start (about 7 minutes), because of the lighting rules.
+
+Known issue: Streamline frame generation (`frame_gen = streamline`) showed flickering black spots and lights on
+textures on the test PC, in v1.2.4-zyanth too. larp's own frame generation (the default) does not.
+
 ## v1.2.4-zyanth (2026-12-07)
 
 Base: LarpCity v1.2.4 (the project's new home; 371 upstream commits since v1.1.12).
