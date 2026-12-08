@@ -305,6 +305,10 @@ pub fn run(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
     );
+    // `LARP_MESH_EXACT=report|1`: the mesh programs with a plan, and why the others keep the maxima.
+    if let Some(line) = larp_shader::emit::mesh_exact_summary() {
+        println!("{line}");
+    }
     let mut lines = t.lines;
     lines.sort();
     for l in lines {
