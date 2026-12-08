@@ -16,23 +16,25 @@ Fixes:
   paper white and HDR10 metadata at the display's peak (larp-dilih 451cf6b); the overlay's PQ/sRGB encoding cached,
   against 60-110 ms spikes (Ethan Jones, 5dae9a1).
 
-New, on by default (from larp-dilih 1.2.3 / GIMZZY v3.0.0):
-- Thread set: render and recording threads at the job pools' priority (`LARP_RECORD_SIDE`), the game's thread
-  priority boost kept (`LARP_PRIORITY_BOOST=keep`), denormal floats flushed as on the console
-  (`LARP_DENORMALS=flush`). Off: `LARP_RECORD_SIDE=off`, `LARP_PRIORITY_BOOST=off`, `LARP_DENORMALS=keep`.
-- Memory: freed write-combined pages kept committed (`LARP_WC_KEEP`), idle PC-memory copies let go sooner
-  (`LARP_MEMORY_SAVER`). Off: `=0`.
+New, on by default:
 - Streamline frame generation also gets the picture without the interface (DLSS-G HUD-less colour);
   `LARP_FG_HUDLESS=0` = off.
 
-New, off by default:
+New, off by default (switches; none raised the frame rate in my runs):
+- Thread set from larp-dilih 1.2.3 / GIMZZY v3.0.0: render and recording threads at the job pools' priority
+  (`LARP_RECORD_SIDE=1`), the game's thread priority boost kept (`LARP_PRIORITY_BOOST=keep`), denormal floats
+  flushed as on the console (`LARP_DENORMALS=flush`). With them on, the CPU spent 0.5-1 ms more per frame.
+- Memory (GIMZZY v3.0.0): freed write-combined pages kept committed (`LARP_WC_KEEP=1`), idle PC-memory copies let
+  go sooner (`LARP_MEMORY_SAVER=1`).
 - `LARP_MESH_EXACT=1`: mesh programs hand the card their own vertex and primitive counts. Slower on the test PC.
-- `v_interp_p2_f16` translated with its full VOP3 form (op_sel, clamp, omod). No change for GTA VI's shaders.
+
+Also: `v_interp_p2_f16` translated with its full VOP3 form (op_sel, clamp, omod); no change for GTA VI's shaders.
 
 Shader cache: rebuilt once on the first start (about 7 minutes), because of the lighting rules.
 
 Known issue: Streamline frame generation (`frame_gen = streamline`) showed flickering black spots and lights on
-textures on the test PC, in v1.2.4-zyanth too. larp's own frame generation (the default) does not.
+textures on the test PC, in v1.2.4-zyanth too. smoothlarp's own frame generation (the default,
+`frame_gen = larp`) does not.
 
 ## v1.2.4-zyanth (2026-12-07)
 
