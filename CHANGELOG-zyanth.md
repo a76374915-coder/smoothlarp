@@ -8,23 +8,23 @@ Each release is the upstream tag of the same number plus the changes below. Newe
 Base: LarpCity v1.2.4, as v1.2.4-zyanth (not LarpCity's v1.2.5 pre-release). Everything in v1.2.4-zyanth, plus:
 
 Fixes:
-- **DLSS: no NaN or infinity reaches NGX or NIS** (Zeref's larpcity 3c88d89 + 1fd05bb, ported): jitter, motion
+- **DLSS: no NaN or infinity reaches NGX or NIS**: jitter, motion
   vector scale, pre-exposure and frame time are made finite first. Against pink/white blobs and purple outlines.
 - **Lighting and lamp shadows:** whole-wave rules for the deferred lighting pass and the ray-traced local shadows
-  trace pass (larp-dilih bf03889, from a community patch), against flat 8x4 blocks on NVIDIA's 32-lane waves.
-- **HDR10:** the PQ format handled through frame generation and the overlays (Zeref, 1da1d57); F10/F3 panels at
-  paper white and HDR10 metadata at the display's peak (larp-dilih 451cf6b); the overlay's PQ/sRGB encoding cached,
-  against 60-110 ms spikes (Ethan Jones, 5dae9a1).
+  trace pass, against flat 8x4 blocks on NVIDIA's 32-lane waves.
+- **HDR10:** the PQ format handled through frame generation and the overlays; F10/F3 panels at
+  paper white and HDR10 metadata at the display's peak; the overlay's PQ/sRGB encoding cached,
+  against 60-110 ms spikes.
 
 New, on by default:
 - Streamline frame generation also gets the picture without the interface (DLSS-G HUD-less colour);
   `LARP_FG_HUDLESS=0` = off.
 
 New, off by default (switches; none raised the frame rate in my runs):
-- Thread set from larp-dilih 1.2.3 / GIMZZY v3.0.0: render and recording threads at the job pools' priority
+- Thread set: render and recording threads at the job pools' priority
   (`LARP_RECORD_SIDE=1`), the game's thread priority boost kept (`LARP_PRIORITY_BOOST=keep`), denormal floats
   flushed as on the console (`LARP_DENORMALS=flush`). With them on, the CPU spent 0.5-1 ms more per frame.
-- Memory (GIMZZY v3.0.0): freed write-combined pages kept committed (`LARP_WC_KEEP=1`), idle PC-memory copies let
+- Memory: freed write-combined pages kept committed (`LARP_WC_KEEP=1`), idle PC-memory copies let
   go sooner (`LARP_MEMORY_SAVER=1`).
 - `LARP_MESH_EXACT=1`: mesh programs hand the card their own vertex and primitive counts. Slower on the test PC.
 
