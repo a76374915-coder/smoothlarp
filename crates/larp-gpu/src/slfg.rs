@@ -50,6 +50,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 
@@ -191,6 +192,76 @@ pub(crate) fn buffers() -> u32 {
     *N.get_or_init(|| {
         std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(4)
     })
+}
+
+/// The state the colour without the interface rests in between uses and is
+/// tagged in (as the inputs' copies, [`INPUT_STATE`]).
+pub(crate) const HUDLESS_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+/// Textures for the colour without the interface, taken in turn: DLSS-G reads
+/// one after the present it was drawn for, and the same texture is drawn
+/// again only this many presents later (the swap chain holds at most 8).
+const HUDLESS_RING: usize = 8;
+/// The ring, with the size and format its textures were made for.
+static HUDLESS: Mutex<Option<(Vec<ID3D12Resource>, usize, [u32; 2], i32)>> = Mutex::new(None);
+/// The one drawn for the coming present (`crate::host`), tagged by [`before_present`].
+static HUDLESS_NOW: Mutex<Option<ID3D12Resource>> = Mutex::new(None);
+/// Presents whose frame was tagged with the colour without the interface.
+static HUDLESS_TAGGED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the colour without the interface is drawn for DLSS-G: Streamline's
+/// frame generation is live and asked for, and `LARP_FG_HUDLESS=0` (the same
+/// switch as for larp's own frame generation, `crate::hudless`) leaves it off.
+fn hudless_wanted() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    let off = *OFF.get_or_init(|| {
+        std::env::var("LARP_FG_HUDLESS").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+    });
+    !off && live() && crate::dlssfg::asked_count() != 0
+}
+
+/// The next texture to draw the title's picture into without its interface
+/// planes (`crate::host`'s present), at the back buffer's `size` and
+/// `format`, in [`HUDLESS_STATE`]; `None` where it is not wanted or the
+/// textures could not be made. (DLSS-G's `HUDLess` colour: with it DLSS-G
+/// can tell the interface from the scene and does not move the interface
+/// with the scene's motion vectors in the frames it makes.)
+pub(crate) fn hudless_target(size: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resource> {
+    if !hudless_wanted() {
+        return None;
+    }
+    let mut slot = HUDLESS.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_none_or(|(_, _, s, f)| *s != size || *f != format.0) {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(size[0]),
+            Height: size[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let made = (0..HUDLESS_RING).map(|_| crate::dlssfg::texture(&desc, HUDLESS_STATE)).collect::<Option<Vec<_>>>()?;
+        tracing::info!(
+            width = size[0],
+            height = size[1],
+            format = format.0,
+            "Streamline: textures made for the colour without the interface (DLSS-G HUD-less)"
+        );
+        *slot = Some((made, 0, size, format.0));
+    }
+    let (textures, next, _, _) = slot.as_mut()?;
+    let at = *next % textures.len();
+    *next = at + 1;
+    Some(textures[at].clone())
+}
+
+/// `texture` ([`hudless_target`]) holds this present's colour without the
+/// interface, drawn on the present's list, which is submitted before the
+/// present on the queue DLSS-G runs on.
+pub(crate) fn hudless_drawn(texture: ID3D12Resource) {
+    *HUDLESS_NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(texture);
 }
 
 /// The folder Streamline is loaded from: `LARP_STREAMLINE_DIR`, else the
@@ -741,6 +812,8 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     }
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else { return };
     PRESENTS.fetch_add(1, Relaxed);
+    // Taken at every present: a texture drawn for this one is never tagged for a later one.
+    let hudless = HUDLESS_NOW.lock().unwrap_or_else(|e| e.into_inner()).take();
     let wanted = crate::dlssfg::asked_count();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = state.get_or_insert_with(State::default);
@@ -768,10 +841,20 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             }
             let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
             let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
-            let tags = [
+            let mut hud = hudless.as_ref().map(|t| abi::Resource::texture(t.as_raw(), HUDLESS_STATE.0 as u32));
+            let mut tags = vec![
                 abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
                 abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
             ];
+            // The colour without the interface, at the back buffer's size ([`hudless_target`]).
+            if let Some(hud) = hud.as_mut() {
+                tags.push(abi::ResourceTag::new(hud, abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+                HUDLESS_TAGGED.fetch_add(1, Relaxed);
+                once!(info, width = size[0], height = size[1], "Streamline: the first frame with the colour without the interface tagged (HUD-less)");
+            } else if HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                // None this frame (no interface planes, or not drawn): not an older frame's either.
+                tags.push(abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+            }
             // SAFETY: tags of live textures of ours in their state of rest;
             // the lists that wrote them were submitted before this present.
             let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
@@ -798,7 +881,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             if state.on {
                 // No upscaling this frame (a menu, a load): what was tagged
                 // may no longer hold what it did.
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
                     .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
                 // SAFETY: null tags.
                 unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
@@ -1004,9 +1087,10 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     tracing::info!(
-        "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
+        "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged ({} with the colour without the interface), {} without inputs, {} frames shown by DLSS-G, status {:#x}",
         presents as f64 / frames.max(1.0),
         TAGGED.swap(0, Relaxed),
+        HUDLESS_TAGGED.swap(0, Relaxed),
         UNTAGGED.swap(0, Relaxed),
         SHOWN.swap(0, Relaxed),
         FG_STATUS.load(Relaxed),

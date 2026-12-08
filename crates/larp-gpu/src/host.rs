@@ -15143,6 +15143,29 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
+            // Streamline's frame generation: the picture without the title's
+            // interface planes, drawn alone into a texture of ours as the
+            // back buffer gets it below, before the planes go over it
+            // (`crate::slfg::hudless_target`; DLSS-G's HUD-less colour).
+            if streamline && !over.is_empty() {
+                if let Some(h) = crate::slfg::hudless_target([width, height], format) {
+                    let rest = crate::slfg::HUDLESS_STATE;
+                    let drawn_alone = if whole {
+                        list.ResourceBarrier(&[transition(&h, rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                        list.CopyResource(&h, texture);
+                        list.ResourceBarrier(&[transition(&h, D3D12_RESOURCE_STATE_COPY_DEST, rest)]);
+                        true
+                    } else {
+                        list.ResourceBarrier(&[transition(&h, rest, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+                        let drawn = crate::planes::record(self, list, &h, [width, height], format, texture, format, false);
+                        list.ResourceBarrier(&[transition(&h, D3D12_RESOURCE_STATE_RENDER_TARGET, rest)]);
+                        drawn
+                    };
+                    if drawn_alone {
+                        crate::slfg::hudless_drawn(h);
+                    }
+                }
+            }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
             let drawn = !whole || !over.is_empty();
